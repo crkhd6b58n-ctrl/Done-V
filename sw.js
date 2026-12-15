@@ -1,6 +1,6 @@
 // Dan&Van Fit - service worker
-// Build: b5c6469d0a95
-const CACHE = "danvanfit-b5c6469d0a95";
+// Build: 6f9541dbf4f1
+const CACHE = "danvanfit-6f9541dbf4f1";
 const SHELL = "./__app_shell__";   // copia del HTML para responder navegaciones sin red
 
 self.addEventListener("install", (e) => self.skipWaiting());
