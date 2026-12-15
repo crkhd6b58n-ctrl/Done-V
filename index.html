@@ -13049,6 +13049,40 @@ function App() {
     setStartD(iso);
     save("dvfit_start", iso);
   }, []);
+  // Volver a empezar: semana 1 desde este lunes. Las palomitas, series y
+  // notas del plan se guardan por semana y dia (w1-d0-...), asi que al
+  // repetir la semana 1 saldria ya marcada. Se archivan con otro prefijo en
+  // vez de borrarse: "la ultima vez", el volumen, la constancia del coach,
+  // los PRs, la racha y el equipo siguen intactos.
+  const restartPlan = useCallback(() => {
+    const tag = "old" + dateStr() + ":";
+    const isPlan = k => /^(w\d+-d\d+|pa-|sb-|cy-)/.test(k);
+    const archive = (o, keep) => {
+      const n = {};
+      Object.keys(o || {}).forEach(k => {
+        if (isPlan(k) && keep(o[k])) n[tag + k] = o[k];else if (!isPlan(k)) n[k] = o[k];
+      });
+      return n;
+    };
+    // palomitas: no hace falta guardarlas (la constancia sale del log por fecha)
+    setChk(p => {
+      const n = archive(p, () => false);
+      save("dvfit_checks", n);
+      return n;
+    });
+    setExSets(p => {
+      const n = archive(p, () => true);
+      save("dvfit_sets", n);
+      return n;
+    });
+    setNotes(p => {
+      const n = archive(p, () => true);
+      save("dvfit_notes", n);
+      return n;
+    });
+    saveStart(startForWeek(1));
+    saveCw(0);
+  }, [saveStart, saveCw]);
 
   // Recalcular al volver a la app: si cruzo la medianoche o el lunes, se nota
   useEffect(() => {
@@ -13821,7 +13855,41 @@ function App() {
         display: "block",
         margin: "8px auto 0"
       }
-    }, "Cancelar"));
+    }, "Cancelar"), startD && ce("div", {
+      style: {
+        marginTop: 28,
+        paddingTop: 18,
+        borderTop: `1px solid ${C.border}`
+      }
+    }, ce("h3", {
+      style: {
+        fontFamily: FONT_D,
+        fontSize: 23,
+        fontWeight: 700,
+        lineHeight: 1.1
+      }
+    }, "Volver a empezar"), ce("p", {
+      style: {
+        fontSize: 15,
+        color: C.muted,
+        lineHeight: 1.5,
+        margin: "6px 0 12px"
+      }
+    }, "El plan arranca otra vez en la semana 1 desde este lunes, con todas las sesiones sin marcar. Tus PRs, tu racha, tu equipo y el historial de lo que hiciste se quedan."), ce("button", {
+      onClick: () => {
+        if (!window.confirm("¿Reiniciar el plan en la semana 1? Las sesiones quedan sin marcar; tus PRs e historial se conservan.")) return;
+        restartPlan();
+        setShowAnchor(false);
+        setSd(null);
+        window.scrollTo(0, 0);
+      },
+      style: {
+        ...secondaryBtn,
+        width: "100%",
+        borderColor: C.orange,
+        color: C.orange
+      }
+    }, "Empezar de cero en la semana 1")));
   })(), startD && !showAnchor && todayRes && todayRes.week && (() => {
     // Hero: lo que toca hoy
     const day = restToday ? null : todayRes.week.days[tdPos];
