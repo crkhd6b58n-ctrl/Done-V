@@ -717,7 +717,7 @@ const bestOf = (hist, lower) => {
 };
 
 //  BACKUP / RESTORE 
-const DVF_KEYS = ["dvfit_checks", "dvfit_prs", "dvfit_streak", "dvfit_path", "dvfit_week", "dvfit_start", "dvfit_log", "dvfit_subpath", "dvfit_sets", "dvfit_notes", "dvfit_split", "dvfit_gear", "dvfit_coach_chat"];
+const DVF_KEYS = ["dvfit_checks", "dvfit_prs", "dvfit_streak", "dvfit_path", "dvfit_week", "dvfit_start", "dvfit_log", "dvfit_subpath", "dvfit_sets", "dvfit_notes", "dvfit_split", "dvfit_gear", "dvfit_coach_chat", "dvfit_level"];
 const BACKUP_VERSION = 1;
 const buildBackup = () => {
   const data = {};
@@ -12021,6 +12021,553 @@ function CoachVerdict({
 }
 
 //  PESTAÑA COACH
+//  TEST DE NIVEL 
+// Circuito de ~15 min para saber en que semana del plan base empezar. Cada
+// escalon pide lo minimo para que esa semana no sea ni regalo ni muro, sacado
+// de lo que la propia semana prescribe (sem 5: push-ups 4x12 y dips 4x8;
+// sem 7: pull-ups a maximas; sem 9: archer, weighted y pistol libre...). Se
+// salta las semanas de descarga/test (4, 8, 10, 12): no son buen arranque.
+const LEVEL_TESTS = [{
+  id: "push",
+  pr: "pushups",
+  anim: "push-up",
+  name: "Push-ups máximas",
+  unit: "reps",
+  how: "Cuerpo recto de cabeza a talones, pecho casi al suelo y brazos completamente estirados arriba. Para cuando ya no salga una con buena forma.",
+  rest: "Descansa 3 min"
+}, {
+  id: "pull",
+  pr: "pullups",
+  anim: "pullup",
+  name: "Pull-ups máximas",
+  unit: "reps",
+  how: "Desde colgado con brazos rectos hasta la barbilla sobre la barra, sin balanceo ni patadas. Si no sale ninguna, pon 0.",
+  rest: "Descansa 3 min"
+}, {
+  id: "hang",
+  anim: "hang",
+  name: "Colgado en barra",
+  unit: "s",
+  timer: true,
+  how: "Cuelga de la barra con agarre prono y hombros activos. Cuenta hasta que te sueltes.",
+  rest: "Descansa 2 min"
+}, {
+  id: "dips",
+  pr: "dips",
+  anim: "dips",
+  name: "Dips en paralelas máximas",
+  unit: "reps",
+  optional: "No tengo paralelas",
+  how: "Baja hasta que el hombro quede a la altura del codo y sube hasta bloquear los brazos.",
+  rest: "Descansa 3 min"
+}, {
+  id: "pistol",
+  pr: "pistol",
+  anim: "pistol",
+  name: "Pistol squat (pierna más débil)",
+  unit: "reps",
+  how: "Sin apoyo y bajando completo, con el talón en el piso. Cuenta solo la pierna más débil. Si no sale ninguna, pon 0.",
+  rest: "Descansa 2 min"
+}, {
+  id: "hollow",
+  anim: "hollow",
+  name: "Hollow body hold",
+  unit: "s",
+  timer: true,
+  how: "Espalda baja pegada al piso, brazos y piernas estirados y despegados. Para cuando la espalda se despegue.",
+  rest: "Descansa 1 min"
+}, {
+  id: "run",
+  name: "Correr seguido",
+  unit: "km",
+  choices: [[1, "Menos de 2 km"], [2.5, "2 a 3 km"], [4, "3 a 5 km"], [6, "5 a 7 km"], [8, "Más de 7 km"]],
+  how: "¿Cuánto puedes correr sin parar a ritmo de conversación (hablando con esfuerzo)? Si no sabes, elige lo último que corriste cómodo."
+}];
+// Lo minimo para arrancar en cada semana
+const LEVEL_STEPS = [{
+  w: 1
+}, {
+  w: 2,
+  push: 3,
+  hang: 30,
+  run: 2.5
+}, {
+  w: 3,
+  push: 8,
+  hang: 40,
+  hollow: 20,
+  run: 2.5
+}, {
+  w: 5,
+  push: 15,
+  hang: 55,
+  dips: 4,
+  hollow: 25,
+  run: 4
+}, {
+  w: 6,
+  push: 18,
+  hang: 60,
+  dips: 8,
+  hollow: 25,
+  run: 4
+}, {
+  w: 7,
+  push: 20,
+  pull: 2,
+  dips: 12,
+  hollow: 30,
+  run: 6
+}, {
+  w: 9,
+  push: 25,
+  pull: 6,
+  dips: 15,
+  pistol: 1,
+  hollow: 30,
+  run: 6
+}, {
+  w: 11,
+  push: 30,
+  pull: 10,
+  dips: 20,
+  pistol: 4,
+  hollow: 30,
+  run: 8
+}];
+const LEVEL_LABEL = {
+  push: "push-ups",
+  pull: "pull-ups",
+  hang: "s de colgado",
+  dips: "dips",
+  pistol: "pistol(s) por lado",
+  hollow: "s de hollow",
+  run: "km seguidos"
+};
+// Devuelve la semana y, si no es la mas alta, que te falta para la siguiente
+const placeLevel = v => {
+  let best = LEVEL_STEPS[0],
+    next = null;
+  for (const st of LEVEL_STEPS.slice(1)) {
+    const miss = Object.keys(st).filter(k => k !== "w" && !(k === "dips" && v.dips === null) && !((v[k] || 0) >= st[k]));
+    if (miss.length) {
+      next = {
+        w: st.w,
+        miss: miss.map(k => ({
+          k,
+          need: st[k],
+          have: v[k] || 0
+        }))
+      };
+      break;
+    }
+    best = st;
+  }
+  return {
+    w: best.w,
+    next
+  };
+};
+function LevelStopwatch({
+  onUse
+}) {
+  const [t0, setT0] = useState(null);
+  const [secs, setSecs] = useState(0);
+  useEffect(() => {
+    if (t0 === null) return;
+    const iv = setInterval(() => setSecs(Math.floor((Date.now() - t0) / 1000)), 200);
+    return () => clearInterval(iv);
+  }, [t0]);
+  const b = on => ({
+    background: on ? C.yellow : "transparent",
+    border: `1.5px solid ${on ? C.yellow : C.border}`,
+    borderRadius: 6,
+    color: on ? C.bg : C.text,
+    fontFamily: FONT_D,
+    fontSize: 17,
+    fontWeight: 700,
+    minHeight: 40,
+    padding: "4px 14px",
+    cursor: "pointer"
+  });
+  return ce("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 10,
+      marginTop: 10
+    }
+  }, ce("span", {
+    style: {
+      fontFamily: FONT_D,
+      fontSize: 30,
+      fontWeight: 800,
+      minWidth: 64,
+      color: t0 !== null ? C.yellow : C.text
+    },
+    "aria-live": "off"
+  }, secs, "s"), t0 === null ? ce("button", {
+    onClick: () => {
+      setSecs(0);
+      setT0(Date.now());
+    },
+    style: b(false)
+  }, secs ? "Otra vez" : "Iniciar cronómetro") : ce("button", {
+    onClick: () => {
+      setT0(null);
+      onUse(secs);
+    },
+    style: b(true)
+  }, "Parar y usar"));
+}
+// Casilla visible sobre fondo oscuro (el checkbox nativo no se veia)
+const LevelCheck = ({
+  on,
+  onClick
+}) => ce("button", {
+  role: "checkbox",
+  "aria-checked": on,
+  onClick,
+  style: {
+    width: 26,
+    height: 26,
+    flexShrink: 0,
+    borderRadius: 5,
+    border: `2px solid ${on ? C.yellow : C.muted}`,
+    background: on ? C.yellow : "transparent",
+    color: C.bg,
+    fontSize: 16,
+    fontWeight: 900,
+    lineHeight: 1,
+    cursor: "pointer",
+    padding: 0
+  }
+}, on ? "✓" : "");
+function LevelTest({
+  onAnchor,
+  onSavePrs,
+  onClose
+}) {
+  const [val, setVal] = useState(() => load("dvfit_level_draft", {}));
+  const [noDips, setNoDips] = useState(false);
+  const [open, setOpen] = useState(null);
+  const [done, setDone] = useState(false);
+  const [savePr, setSavePr] = useState(true);
+  const set = (k, x) => setVal(p => {
+    const n = {
+      ...p,
+      [k]: x
+    };
+    save("dvfit_level_draft", n);
+    return n;
+  });
+  const need = LEVEL_TESTS.filter(t => !(t.id === "dips" && noDips));
+  const filled = need.filter(t => val[t.id] !== undefined && val[t.id] !== "").length;
+  const ready = filled === need.length;
+  const nums = {};
+  LEVEL_TESTS.forEach(t => nums[t.id] = t.id === "dips" && noDips ? null : Number(val[t.id]) || 0);
+  const res = ready ? placeLevel(nums) : null;
+  const H = {
+    fontFamily: FONT_D,
+    fontSize: 23,
+    fontWeight: 700,
+    lineHeight: 1.1
+  };
+  const big = {
+    width: "100%",
+    background: C.yellow,
+    border: "none",
+    borderRadius: 6,
+    padding: "14px 12px",
+    color: C.bg,
+    fontFamily: FONT_D,
+    fontSize: 19,
+    fontWeight: 700,
+    cursor: "pointer"
+  };
+  const link = {
+    background: "none",
+    border: "none",
+    color: C.muted,
+    fontFamily: "inherit",
+    fontSize: 14,
+    cursor: "pointer",
+    padding: "6px 0",
+    textDecoration: "underline",
+    textUnderlineOffset: 3
+  };
+  const input = {
+    width: 96,
+    background: C.card2,
+    border: `1.5px solid ${C.border}`,
+    borderRadius: 6,
+    color: C.text,
+    fontFamily: FONT_D,
+    fontSize: 24,
+    fontWeight: 700,
+    padding: "6px 10px"
+  };
+  if (done && res) {
+    const wk = WEEKS[res.w - 1];
+    return ce("section", {
+      "aria-label": "Resultado del test de nivel",
+      style: {
+        marginBottom: 30
+      }
+    }, ce("p", {
+      style: {
+        fontSize: 14,
+        color: C.muted,
+        textTransform: "uppercase",
+        letterSpacing: 1
+      }
+    }, "Tu resultado"), ce("h2", {
+      style: {
+        fontFamily: FONT_D,
+        fontSize: 44,
+        fontWeight: 800,
+        lineHeight: 1,
+        color: C.yellow,
+        margin: "4px 0 6px"
+      }
+    }, "Empieza en la semana ", res.w), wk && ce("p", {
+      style: {
+        fontSize: 16,
+        lineHeight: 1.5,
+        marginBottom: 14
+      }
+    }, wk.label.replace(/^Semana \d+ -- /, ""), ". ", wk.focus || ""), res.next ? ce("div", {
+      style: {
+        border: `1px solid ${C.border}`,
+        borderRadius: 8,
+        padding: "12px 14px",
+        marginBottom: 16
+      }
+    }, ce("p", {
+      style: {
+        fontSize: 15,
+        color: C.muted,
+        marginBottom: 6
+      }
+    }, "Para empezar en la semana ", res.next.w, " te falta:"), res.next.miss.map(m => ce("p", {
+      key: m.k,
+      style: {
+        fontSize: 16,
+        lineHeight: 1.5
+      }
+    }, ce("span", {
+      style: {
+        color: C.orange,
+        fontWeight: 700
+      }
+    }, m.need, " ", LEVEL_LABEL[m.k]), ce("span", {
+      style: {
+        color: C.muted
+      }
+    }, " (hiciste ", m.have, ")")))) : ce("p", {
+      style: {
+        fontSize: 15,
+        color: C.teal,
+        marginBottom: 16
+      }
+    }, "Pasaste todos los escalones del plan base."), ce("div", {
+      style: {
+        display: "flex",
+        gap: 10,
+        alignItems: "center",
+        fontSize: 15,
+        marginBottom: 14,
+        cursor: "pointer"
+      }
+    }, ce(LevelCheck, {
+      on: savePr,
+      onClick: () => setSavePr(v => !v)
+    }), "Guardar push-ups, pull-ups, dips y pistol en mis PRs"), ce("button", {
+      onClick: () => {
+        if (savePr) onSavePrs(LEVEL_TESTS.filter(t => t.pr && nums[t.id] !== null && nums[t.id] > 0).map(t => [t.pr, nums[t.id]]));
+        save("dvfit_level", {
+          d: dateStr(),
+          v: nums,
+          w: res.w
+        });
+        save("dvfit_level_draft", {});
+        onAnchor(res.w);
+      },
+      style: big
+    }, "Empezar en la semana ", res.w, " desde este lunes"), ce("button", {
+      onClick: () => setDone(false),
+      style: {
+        ...link,
+        display: "block",
+        margin: "8px auto 0"
+      }
+    }, "Corregir mis números"));
+  }
+  return ce("section", {
+    "aria-label": "Test de nivel",
+    style: {
+      marginBottom: 30
+    }
+  }, ce("h2", {
+    style: {
+      fontFamily: FONT_D,
+      fontSize: 34,
+      fontWeight: 800,
+      lineHeight: 1
+    }
+  }, "Test de nivel"), ce("p", {
+    style: {
+      fontSize: 15,
+      color: C.muted,
+      lineHeight: 1.5,
+      margin: "6px 0 18px"
+    }
+  }, "Unos 15 minutos. Calienta 5 min (jumping jacks, círculos de brazos y muñecas), haz cada prueba una vez con forma estricta y anota el número. Al final te digo en qué semana empezar."), ce("ol", {
+    style: {
+      listStyle: "none",
+      padding: 0,
+      margin: 0
+    }
+  }, LEVEL_TESTS.map((t, i) => {
+    const off = t.id === "dips" && noDips;
+    const has = val[t.id] !== undefined && val[t.id] !== "";
+    return ce("li", {
+      key: t.id,
+      style: {
+        borderTop: `1px solid ${C.border}`,
+        padding: "16px 0",
+        opacity: off ? 0.5 : 1
+      }
+    }, ce("div", {
+      style: {
+        display: "flex",
+        gap: 10,
+        alignItems: "baseline"
+      }
+    }, ce("span", {
+      style: {
+        fontFamily: FONT_D,
+        fontSize: 18,
+        fontWeight: 700,
+        color: has || off ? C.teal : C.muted,
+        width: 22
+      }
+    }, has || off ? "✓" : i + 1), ce("h3", {
+      style: H
+    }, t.name)), ce("p", {
+      style: {
+        fontSize: 15,
+        lineHeight: 1.5,
+        color: C.text,
+        opacity: 0.85,
+        margin: "6px 0 0 32px"
+      }
+    }, t.how), ce("div", {
+      style: {
+        marginLeft: 32
+      }
+    }, t.anim && ce("button", {
+      onClick: () => setOpen(o => o === t.id ? null : t.id),
+      style: link
+    }, open === t.id ? "Ocultar técnica" : "Ver técnica"), open === t.id && ce("div", {
+      style: {
+        margin: "6px 0 4px"
+      }
+    }, ce(ExAnim, {
+      id: t.anim,
+      animate: true,
+      controls: true,
+      height: 170,
+      color: C.yellow
+    })), t.choices ? ce("div", {
+      style: {
+        display: "flex",
+        flexWrap: "wrap",
+        gap: 6,
+        marginTop: 10
+      }
+    }, t.choices.map(([v, l]) => ce("button", {
+      key: v,
+      onClick: () => set(t.id, v),
+      "aria-pressed": Number(val[t.id]) === v,
+      style: {
+        background: Number(val[t.id]) === v ? C.yellow : "transparent",
+        border: `1.5px solid ${Number(val[t.id]) === v ? C.yellow : C.border}`,
+        borderRadius: 6,
+        color: Number(val[t.id]) === v ? C.bg : C.text,
+        fontFamily: FONT_D,
+        fontSize: 16,
+        fontWeight: 700,
+        minHeight: 40,
+        padding: "4px 12px",
+        cursor: "pointer"
+      }
+    }, l))) : !off && ce("div", {
+      style: {
+        display: "flex",
+        alignItems: "center",
+        gap: 10,
+        marginTop: 10
+      }
+    }, ce("input", {
+      type: "number",
+      inputMode: "numeric",
+      min: 0,
+      max: 999,
+      value: val[t.id] === undefined ? "" : val[t.id],
+      onChange: e => set(t.id, e.target.value === "" ? "" : Math.max(0, Math.min(999, Math.round(Number(e.target.value))))),
+      "aria-label": t.name + " (" + t.unit + ")",
+      placeholder: "—",
+      style: input
+    }), ce("span", {
+      style: {
+        fontSize: 15,
+        color: C.muted
+      }
+    }, t.unit === "s" ? "segundos" : t.unit)), t.timer && !off && ce(LevelStopwatch, {
+      onUse: s => set(t.id, s)
+    }), t.optional && ce("div", {
+      style: {
+        display: "flex",
+        gap: 8,
+        alignItems: "center",
+        fontSize: 14,
+        color: C.muted,
+        marginTop: 10,
+        cursor: "pointer"
+      }
+    }, ce(LevelCheck, {
+      on: noDips,
+      onClick: () => setNoDips(v => !v)
+    }), t.optional), t.rest && has && i < LEVEL_TESTS.length - 1 && ce("p", {
+      style: {
+        fontSize: 14,
+        color: C.muted,
+        marginTop: 8
+      }
+    }, "⏱ ", t.rest, " antes de la siguiente prueba.")));
+  })), ce("button", {
+    onClick: () => {
+      setDone(true);
+      window.scrollTo(0, 0);
+    },
+    disabled: !ready,
+    style: {
+      ...big,
+      marginTop: 10,
+      opacity: ready ? 1 : 0.45,
+      cursor: ready ? "pointer" : "default"
+    }
+  }, ready ? "Ver en qué semana empiezo" : `Faltan ${need.length - filled} pruebas`), ce("button", {
+    onClick: onClose,
+    style: {
+      ...link,
+      display: "block",
+      margin: "8px auto 0"
+    }
+  }, "Cancelar"));
+}
+
 function CoachTab({
   weeks,
   verdict,
@@ -12841,6 +13388,7 @@ function App() {
   const [restoreText, setRestoreText] = useState("");
   const fileRef = useRef(null);
   const [showAnchor, setShowAnchor] = useState(false);
+  const [showTest, setShowTest] = useState(false);
   const [anchorWeek, setAnchorWeek] = useState(1);
   const [clockTick, setClockTick] = useState(0);
 
@@ -13623,7 +14171,17 @@ function App() {
       setCoachSeen(verdict.last.key);
       save("dvfit_coach_seen", verdict.last.key);
     }
-  }), (!startD || showAnchor) && (() => {
+  }), tab === "semana" && showTest && ce(LevelTest, {
+    onClose: () => setShowTest(false),
+    onSavePrs: list => list.forEach(([id, v]) => addPr(id, v)),
+    onAnchor: w => {
+      saveStart(startForWeek(w));
+      setShowTest(false);
+      setShowAnchor(false);
+      setSd(null);
+      window.scrollTo(0, 0);
+    }
+  }), !showTest && (!startD || showAnchor) && (() => {
     const prev = weekFor(Math.max(1, anchorWeek), cPath, cSub, prs, split);
     const min = prev.week ? prev.week.days.reduce((a, d) => a + (parseInt(d.dur) || 0), 0) : 0;
     const full = weekForRaw(Math.max(1, anchorWeek), cPath, cSub, prs);
@@ -13730,7 +14288,7 @@ function App() {
         margin: "0 0 22px",
         padding: 0
       }
-    }, step(1, "\xBFEn qu\xE9 semana vas?", "Si apenas empiezas, es la semana 1.", ce("div", {
+    }, step(1, "\xBFEn qu\xE9 semana vas?", "Si no sabes, haz el test de nivel (unos 15 min) y te ubico.", ce(React.Fragment, null, ce("div", {
       role: "group",
       "aria-label": "Semana del plan",
       style: {
@@ -13758,7 +14316,18 @@ function App() {
       disabled: anchorWeek >= 40,
       "aria-label": "Una semana m\xE1s",
       style: stepBtn(anchorWeek >= 40)
-    }, "+"))), step(2, "\xBFQu\xE9 d\xEDas entrenas?", "El plan se condensa a los d\xEDas que marques sin perder lo importante. Esto se guarda al tocar.", ce(React.Fragment, null, ce("div", {
+    }, "+")), ce("button", {
+      onClick: () => {
+        setShowTest(true);
+        window.scrollTo(0, 0);
+      },
+      style: {
+        ...secondaryBtn,
+        marginTop: 12,
+        borderColor: C.yellow,
+        color: C.yellow
+      }
+    }, "Hacer test de nivel"))), step(2, "\xBFQu\xE9 d\xEDas entrenas?", "El plan se condensa a los d\xEDas que marques sin perder lo importante. Esto se guarda al tocar.", ce(React.Fragment, null, ce("div", {
       role: "group",
       "aria-label": "D\xEDas de entrenamiento",
       style: {
@@ -13875,7 +14444,7 @@ function App() {
         lineHeight: 1.5,
         margin: "6px 0 12px"
       }
-    }, "El plan arranca otra vez en la semana 1 desde este lunes, con todas las sesiones sin marcar. Tus PRs, tu racha, tu equipo y el historial de lo que hiciste se quedan."), ce("button", {
+    }, "El plan arranca otra vez en la semana 1 desde este lunes, con todas las sesiones sin marcar. Tus PRs, tu racha, tu equipo y el historial de lo que hiciste se quedan. Si la semana 1 te queda fácil, reinicia y luego haz el test de nivel."), ce("button", {
       onClick: () => {
         if (!window.confirm("¿Reiniciar el plan en la semana 1? Las sesiones quedan sin marcar; tus PRs e historial se conservan.")) return;
         restartPlan();
